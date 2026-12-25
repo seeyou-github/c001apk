@@ -11,6 +11,7 @@ class ExtraDataArr {
   // String? viewBackgroundStyle;
   // String? info;
   // int? cardId;
+  String? url;
   String? pageTitle;
   String? cardPageName;
   // int? cardDividerBottom;
@@ -21,6 +22,7 @@ class ExtraDataArr {
     // this.viewBackgroundStyle,
     // this.info,
     // this.cardId,
+    this.url,
     this.pageTitle,
     this.cardPageName,
     // this.cardDividerBottom,
