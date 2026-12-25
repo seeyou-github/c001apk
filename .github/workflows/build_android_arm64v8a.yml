@@ -9,6 +9,8 @@ permissions:
 jobs:
   build_android_arm64v8a:
     runs-on: ubuntu-latest
+    env:
+      PUB_HOSTED_URL: https://pub.flutter-io.cn
 
     steps:
       - name: Checkout
