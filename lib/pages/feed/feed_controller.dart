@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 
 import '../../logic/model/fav_history/fav_history.dart';
@@ -65,24 +66,42 @@ class FeedController extends CommonController {
         await NetworkRepo.getDataFromUrl(url: '/v6/feed/detail?id=$id');
     if (response is Success) {
       Datum data = (response.response as Datum);
-      if (data.messageRawOutput != 'null') {
-        List<dynamic> jsonList = jsonDecode(data.messageRawOutput!);
-        articleList = jsonList
-            .map((json) => FeedArticle.fromJson(json))
-            .where((item) => ['text', 'image', 'shareUrl'].contains(item.type))
-            .toList();
+      List<FeedArticle> nextArticles = [];
+      List<String> nextImages = [];
+      final rawOutput = data.messageRawOutput;
+      if (!rawOutput.isNullOrEmpty && rawOutput != 'null') {
+        try {
+          final decoded = jsonDecode(rawOutput!);
+          if (decoded is List) {
+            nextArticles = decoded
+                .whereType<Map<String, dynamic>>()
+                .map((json) => FeedArticle.fromJson(json))
+                .where(
+                    (item) => ['text', 'image', 'shareUrl'].contains(item.type))
+                .toList();
+          }
+        } catch (e) {
+          debugPrint('parse message_raw_output failed: $e');
+        }
+      }
+      // 仅当存在结构化正文块时才按图文渲染并附加标题/封面。
+      // v16 起普通动态也会下发 title（形如“xxx的动态”），若无条件插入标题，
+      // 普通动态会被误当成图文文章，正文 data.message 不再渲染。
+      if (nextArticles.isNotEmpty) {
         if (!data.title.isNullOrEmpty) {
-          articleList!.insert(0, FeedArticle(type: 'title', title: data.title));
+          nextArticles.insert(0, FeedArticle(type: 'title', title: data.title));
         }
         if (!data.messageCover.isNullOrEmpty) {
-          articleList!
-              .insert(0, FeedArticle(type: 'image', url: data.messageCover));
+          nextArticles.insert(
+              0, FeedArticle(type: 'image', url: data.messageCover));
         }
-        articleImgList = articleList!
+        nextImages = nextArticles
             .where((item) => item.type == 'image')
             .map((item) => item.url.orEmpty)
             .toList();
       }
+      articleList = nextArticles.isEmpty ? null : nextArticles;
+      articleImgList = nextImages;
       if (!data.topReplyRows.isNullOrEmpty) {
         topReply = data.topReplyRows![0];
       }
