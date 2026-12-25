@@ -6,6 +6,12 @@ import '../../logic/network/interceptor.dart';
 class Request {
   static final Request _instance = Request._internal();
   static late final Dio dio;
+
+  /// FormData 首次发送后会被 finalize，无法直接重放；
+  /// 发起请求前先克隆一份存入 extra，供验证码重试时使用。
+  static const String captchaRetryFormDataKey =
+      '__captcha_v2_retry_form_data__';
+
   factory Request() => _instance;
 
   Request._internal() {
@@ -38,11 +44,17 @@ class Request {
     CancelToken? cancelToken,
     extra,
   }) async {
+    final mergedOptions = (options ?? Options()).copyWith(
+      extra: {
+        ...?options?.extra,
+        if (data is FormData) captchaRetryFormDataKey: data.clone(),
+      },
+    );
     return await dio.post(
       url,
       data: data,
       queryParameters: queryParameters,
-      options: options,
+      options: mergedOptions,
       cancelToken: cancelToken,
     );
   }

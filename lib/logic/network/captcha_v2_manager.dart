@@ -8,20 +8,23 @@ import '../../constants/constants.dart';
 import '../../pages/webview/captcha_v2_dialog.dart';
 
 class CaptchaV2Extra {
+  /// 规范化后的令牌携带字段名：
+  /// - 空字符串：服务端明确下发了空白 captchaField，使用 validate Cookie 协议
+  /// - 非空：GET 放 query / POST 放表单字段
+  final String tokenField;
   final String captchaType;
   final String captchaId;
-  final String captchaField;
+  final String rawCaptchaField;
 
   const CaptchaV2Extra({
     required this.captchaType,
     required this.captchaId,
-    this.captchaField = '',
+    required this.tokenField,
+    this.rawCaptchaField = '',
   });
 
-  /// 请求中携带验证结果的参数名，为空时服务端默认使用 _v2_post_token。
-  String get tokenField => captchaField.isNotEmpty
-      ? captchaField
-      : Constants.CAPTCHA_V2_DEFAULT_FIELD;
+  /// 是否使用 validate Cookie 协议（captchaField 显式为空白字符串）。
+  bool get useCookie => tokenField.isEmpty;
 }
 
 class CaptchaV2CanceledException implements Exception {
@@ -38,17 +41,31 @@ class CaptchaV2CanceledException implements Exception {
 /// - 多个并发请求共享同一次滑块验证（single-flight）
 /// - 生成 NEC:<captchaId前8位>:<validate> 令牌
 class CaptchaV2Manager {
+  static final RegExp _captchaIdPattern = RegExp(r'^[a-zA-Z0-9]{16,64}$');
+  static final RegExp _fieldPattern = RegExp(r'^_[a-zA-Z0-9_]{1,63}$');
+  static final RegExp _invalidProofPattern = RegExp(r'[\s\x00-\x1f]');
+
   static Future<String>? _pendingSolve;
 
   static bool get isVerifying => _pendingSolve != null;
 
   /// 解析响应体，命中 v2 风控时返回验证参数。
   static CaptchaV2Extra? parseCaptchaV2(dynamic raw) {
-    if (raw is! Map) return null;
-    final status = raw['messageStatus']?.toString();
-    if (status != Constants.MESSAGE_STATUS_CAPTCHA_V2) return null;
+    dynamic body = raw;
+    if (body is String) {
+      try {
+        body = jsonDecode(body);
+      } catch (_) {
+        return null;
+      }
+    }
+    if (body is! Map) return null;
+    if (body['messageStatus']?.toString() !=
+        Constants.MESSAGE_STATUS_CAPTCHA_V2) {
+      return null;
+    }
 
-    final extraRaw = raw['messageExtra'];
+    dynamic extraRaw = body['messageExtra'] ?? body['extra'];
     Map<String, dynamic>? extraMap;
     if (extraRaw is String && extraRaw.isNotEmpty) {
       try {
@@ -57,30 +74,54 @@ class CaptchaV2Manager {
           extraMap = Map<String, dynamic>.from(decoded);
         }
       } catch (_) {
-        return null;
+        extraMap = null;
       }
     } else if (extraRaw is Map) {
       extraMap = Map<String, dynamic>.from(extraRaw);
     }
-    if (extraMap == null) return null;
+    extraMap ??= Map<String, dynamic>.from(body);
 
-    final captchaId = extraMap['captchaId']?.toString() ?? '';
-    if (captchaId.isEmpty) return null;
+    final rawId = extraMap['captchaId']?.toString() ?? '';
+    final captchaId = _captchaIdPattern.hasMatch(rawId)
+        ? rawId
+        : Constants.CAPTCHA_V2_DEFAULT_ID;
+
+    final rawField = extraMap['captchaField'];
+    final String tokenField;
+    if (rawField is String) {
+      final trimmed = rawField.trim();
+      if (trimmed.isEmpty) {
+        // 服务端明确下发空白 captchaField：使用 validate Cookie 协议
+        tokenField = '';
+      } else if (_fieldPattern.hasMatch(trimmed)) {
+        tokenField = trimmed;
+      } else {
+        tokenField = Constants.CAPTCHA_V2_DEFAULT_FIELD;
+      }
+    } else {
+      // 字段缺省时保持旧的表单字段默认值
+      tokenField = Constants.CAPTCHA_V2_DEFAULT_FIELD;
+    }
 
     return CaptchaV2Extra(
       captchaType: extraMap['captchaType']?.toString() ?? 'NEC',
       captchaId: captchaId,
-      captchaField: extraMap['captchaField']?.toString() ?? '',
+      tokenField: tokenField,
+      rawCaptchaField: rawField is String ? rawField : '',
     );
   }
 
   /// 拼装服务端要求的令牌格式：NEC:<captchaId前8位>:<validate>
   static String buildToken(CaptchaV2Extra extra, String validate) {
+    final proof = validate.trim();
+    if (proof.isEmpty || _invalidProofPattern.hasMatch(proof)) {
+      throw const FormatException('验证码凭证无效');
+    }
     final prefix = extra.captchaType.isNotEmpty ? extra.captchaType : 'NEC';
     final idPrefix = extra.captchaId.length >= 8
         ? extra.captchaId.substring(0, 8)
         : extra.captchaId;
-    return '$prefix:$idPrefix:$validate';
+    return '$prefix:$idPrefix:$proof';
   }
 
   /// 弹出滑块验证页；并发调用会复用同一个 Future。

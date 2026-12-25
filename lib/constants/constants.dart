@@ -20,6 +20,7 @@ class Constants {
   // v2 风控（网易易盾 NEC 滑块验证码）
   static const MESSAGE_STATUS_CAPTCHA_V2 = 'err_request_captcha_v2';
   static const CAPTCHA_V2_DEFAULT_FIELD = '_v2_post_token';
+  static const CAPTCHA_V2_DEFAULT_ID = '414e5c9b866a03db03f860a1a9101672';
   static const CAPTCHA_V2_JS_URL = 'https://cstaticdun.126.net/load.min.js';
   static const CAPTCHA_V2_BASE_URL = 'https://www.coolapk.com/';
 

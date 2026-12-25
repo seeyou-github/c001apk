@@ -14,6 +14,10 @@ import 'request.dart';
 class ApiInterceptor extends Interceptor {
   static const String _captchaV2RetriedKey = '__captcha_v2_retried__';
 
+  /// validate Cookie 协议下缓存的验证凭证（已 URL 编码）。
+  static String? _validateCookie;
+  static String? _validateSessionKey;
+
   String? _token;
   String? _xAppDevice;
   String? _userAgent;
@@ -21,6 +25,32 @@ class ApiInterceptor extends Interceptor {
   String? _versionName;
   String? _versionCode;
   String? _apiVersion;
+
+  static String get _currentSessionKey =>
+      '${GlobalData().isLogin}|${GlobalData().uid}|${GlobalData().token}|${GStorage.xAppDevice}';
+
+  /// 当前有效的 validate Cookie；账号/设备变化后自动失效。
+  static String? get currentValidateCookie {
+    if (_validateCookie == null) return null;
+    if (_validateSessionKey != _currentSessionKey) {
+      clearValidateCookie();
+      return null;
+    }
+    return _validateCookie;
+  }
+
+  static void setValidateCookie(String proof) {
+    _validateCookie = Uri.encodeQueryComponent(proof);
+    _validateSessionKey = _currentSessionKey;
+  }
+
+  static void clearValidateCookie() {
+    _validateCookie = null;
+    _validateSessionKey = null;
+  }
+
+  static bool _isApiHost(Uri uri) =>
+      uri.host == 'api.coolapk.com' || uri.host == 'api2.coolapk.com';
 
   String get apiVersion {
     return _apiVersion ??= GStorage.apiVersion;
@@ -123,9 +153,16 @@ class ApiInterceptor extends Interceptor {
       options.headers['X-App-Channel'] = Constants.CHANNEL;
       options.headers['X-App-Mode'] = Constants.MODE;
       options.headers['X-App-Supported'] = versionCode;
-      options.headers['Cookie'] = GlobalData().isLogin
+      var cookie = GlobalData().isLogin
           ? 'uid=${GlobalData().uid}; username=${GlobalData().username}; token=${GlobalData().token}'
           : GlobalData().SESSID;
+      final validation = currentValidateCookie;
+      if (validation != null && _isApiHost(options.uri)) {
+        cookie = cookie.isEmpty
+            ? 'validate=$validation'
+            : '$cookie; validate=$validation';
+      }
+      options.headers['Cookie'] = cookie;
     }
 
     handler.next(options);
@@ -134,8 +171,16 @@ class ApiInterceptor extends Interceptor {
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) async {
     final captchaExtra = CaptchaV2Manager.parseCaptchaV2(response.data);
-    if (captchaExtra != null &&
-        response.requestOptions.extra[_captchaV2RetriedKey] != true) {
+    if (captchaExtra != null) {
+      if (response.requestOptions.extra[_captchaV2RetriedKey] == true) {
+        // 重放后仍要求验证：清掉可能已失效的 validate Cookie，不再循环
+        clearValidateCookie();
+        handler.next(response);
+        return;
+      }
+      if (captchaExtra.useCookie) {
+        clearValidateCookie();
+      }
       await _handleCaptchaV2(
         requestOptions: response.requestOptions,
         extra: captchaExtra,
@@ -156,15 +201,22 @@ class ApiInterceptor extends Interceptor {
         : null;
     final bool retried = err.requestOptions.extra[_captchaV2RetriedKey] == true;
 
-    if (captchaExtra != null && !retried) {
-      await _handleCaptchaV2(
-        requestOptions: err.requestOptions,
-        extra: captchaExtra,
-        originalResponse: errorResponse,
-        resolve: handler.resolve,
-        reject: handler.reject,
-      );
-      return;
+    if (captchaExtra != null) {
+      if (retried) {
+        clearValidateCookie();
+      } else {
+        if (captchaExtra.useCookie) {
+          clearValidateCookie();
+        }
+        await _handleCaptchaV2(
+          requestOptions: err.requestOptions,
+          extra: captchaExtra,
+          originalResponse: errorResponse,
+          resolve: handler.resolve,
+          reject: handler.reject,
+        );
+        return;
+      }
     }
 
     String url = err.requestOptions.uri.toString();
@@ -179,7 +231,7 @@ class ApiInterceptor extends Interceptor {
     super.onError(err, handler);
   }
 
-  /// 识别到 err_request_captcha_v2 后：弹出一次滑块验证，携带令牌重放原请求。
+  /// 识别到 err_request_captcha_v2 后：弹出一次滑块验证，携带凭证重放原请求。
   Future<void> _handleCaptchaV2({
     required RequestOptions requestOptions,
     required CaptchaV2Extra extra,
@@ -187,9 +239,10 @@ class ApiInterceptor extends Interceptor {
     required void Function(Response<dynamic>) resolve,
     required void Function(DioException) reject,
   }) async {
-    final String validate;
+    final String proof;
     try {
-      validate = await CaptchaV2Manager.solve(captchaId: extra.captchaId);
+      final validate = await CaptchaV2Manager.solve(captchaId: extra.captchaId);
+      proof = CaptchaV2Manager.buildToken(extra, validate);
     } on CaptchaV2CanceledException catch (e) {
       SmartDialog.showToast(e.message);
       _resolveOriginal(e, originalResponse, requestOptions, resolve, reject);
@@ -202,13 +255,30 @@ class ApiInterceptor extends Interceptor {
     }
 
     try {
-      final token = CaptchaV2Manager.buildToken(extra, validate);
-      final retryOptions =
-          _buildRetryOptions(requestOptions, extra.tokenField, token);
+      // captchaField 为空白时使用 validate Cookie 协议，重放前先写入 Cookie
+      if (extra.useCookie) {
+        setValidateCookie(proof);
+      }
+      final retryOptions = _buildRetryOptions(requestOptions, extra, proof);
       final retryResponse = await Request.dio.fetch(retryOptions);
+      if (extra.useCookie &&
+          CaptchaV2Manager.parseCaptchaV2(retryResponse.data) != null) {
+        clearValidateCookie();
+      }
       resolve(retryResponse);
     } on DioException catch (e) {
-      reject(e);
+      final retryChallenge = e.response != null
+          ? CaptchaV2Manager.parseCaptchaV2(e.response!.data)
+          : null;
+      if (extra.useCookie && retryChallenge != null) {
+        clearValidateCookie();
+      }
+      if (retryChallenge != null && e.response != null) {
+        // 交还服务端响应，让上层继续显示「当前访问需要验证码」
+        resolve(e.response!);
+      } else {
+        reject(e);
+      }
     } catch (e) {
       log('captcha v2 retry failed: $e');
       SmartDialog.showToast('验证码验证失败，请重试');
@@ -238,37 +308,63 @@ class ApiInterceptor extends Interceptor {
 
   RequestOptions _buildRetryOptions(
     RequestOptions options,
-    String field,
-    String token,
+    CaptchaV2Extra extra,
+    String proof,
   ) {
     final retryOptions = options.copyWith(
       extra: {...options.extra, _captchaV2RetriedKey: true},
     );
 
     if (retryOptions.method.toUpperCase() == 'GET') {
-      retryOptions.queryParameters = {
-        ...retryOptions.queryParameters,
-        field: token,
-      };
+      if (!extra.useCookie) {
+        retryOptions.queryParameters = {
+          ...retryOptions.queryParameters,
+          extra.tokenField: proof,
+        };
+      }
       return retryOptions;
     }
 
+    // 请求体可能因追加字段而变化，交由 Dio 重新计算长度
+    retryOptions.headers.removeWhere(
+      (key, value) => key.toLowerCase() == Headers.contentLengthHeader,
+    );
+
     final data = retryOptions.data;
     if (data is FormData) {
-      data.fields.add(MapEntry(field, token));
-    } else if (data is Map) {
-      retryOptions.data = Map<dynamic, dynamic>.from(data)..[field] = token;
-    } else if (data is String) {
-      final encoded =
-          '${Uri.encodeQueryComponent(field)}=${Uri.encodeQueryComponent(token)}';
-      retryOptions.data = data.isEmpty ? encoded : '$data&$encoded';
-      final hasContentType = retryOptions.headers.keys
-          .any((key) => key.toLowerCase() == Headers.contentTypeHeader);
-      if (!hasContentType) {
-        retryOptions.contentType = Headers.formUrlEncodedContentType;
+      final stored = retryOptions.extra[Request.captchaRetryFormDataKey];
+      final FormData retryData;
+      if (stored is FormData) {
+        retryData = stored;
+      } else if (!data.isFinalized) {
+        retryData = data.clone();
+      } else {
+        retryData = data;
       }
-    } else {
-      retryOptions.data = {field: token};
+      if (!extra.useCookie) {
+        retryData.fields.removeWhere((entry) => entry.key == extra.tokenField);
+        retryData.fields.add(MapEntry(extra.tokenField, proof));
+      }
+      retryOptions.data = retryData;
+    } else if (data is Map) {
+      if (!extra.useCookie) {
+        retryOptions.data = Map<dynamic, dynamic>.from(data)
+          ..[extra.tokenField] = proof;
+      }
+    } else if (data is String) {
+      if (!extra.useCookie) {
+        final encoded =
+            '${Uri.encodeQueryComponent(extra.tokenField)}=${Uri.encodeQueryComponent(proof)}';
+        retryOptions.data = data.isEmpty ? encoded : '$data&$encoded';
+        final hasContentType = retryOptions.headers.keys.any(
+          (key) => key.toLowerCase() == Headers.contentTypeHeader,
+        );
+        if (!hasContentType) {
+          retryOptions.contentType = Headers.formUrlEncodedContentType;
+        }
+      }
+    } else if (!extra.useCookie) {
+      retryOptions.data = {extra.tokenField: proof};
     }
     return retryOptions;
   }
