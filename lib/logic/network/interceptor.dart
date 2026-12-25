@@ -1,3 +1,5 @@
+import 'dart:developer';
+
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -6,8 +8,12 @@ import '../../constants/constants.dart';
 import '../../utils/global_data.dart';
 import '../../utils/storage_util.dart';
 import '../../utils/token_util.dart';
+import 'captcha_v2_manager.dart';
+import 'request.dart';
 
 class ApiInterceptor extends Interceptor {
+  static const String _captchaV2RetriedKey = '__captcha_v2_retried__';
+
   String? _token;
   String? _xAppDevice;
   String? _userAgent;
@@ -126,9 +132,44 @@ class ApiInterceptor extends Interceptor {
   }
 
   @override
+  void onResponse(Response response, ResponseInterceptorHandler handler) async {
+    final captchaExtra = CaptchaV2Manager.parseCaptchaV2(response.data);
+    if (captchaExtra != null &&
+        response.requestOptions.extra[_captchaV2RetriedKey] != true) {
+      await _handleCaptchaV2(
+        requestOptions: response.requestOptions,
+        extra: captchaExtra,
+        originalResponse: response,
+        resolve: handler.resolve,
+        reject: handler.reject,
+      );
+      return;
+    }
+    handler.next(response);
+  }
+
+  @override
   void onError(err, handler) async {
+    final Response<dynamic>? errorResponse = err.response;
+    final captchaExtra = errorResponse != null
+        ? CaptchaV2Manager.parseCaptchaV2(errorResponse.data)
+        : null;
+    final bool retried = err.requestOptions.extra[_captchaV2RetriedKey] == true;
+
+    if (captchaExtra != null && !retried) {
+      await _handleCaptchaV2(
+        requestOptions: err.requestOptions,
+        extra: captchaExtra,
+        originalResponse: errorResponse,
+        resolve: handler.resolve,
+        reject: handler.reject,
+      );
+      return;
+    }
+
     String url = err.requestOptions.uri.toString();
-    if (!url.contains('/v6/apk/download') &&
+    if (captchaExtra == null &&
+        !url.contains('/v6/apk/download') &&
         !url.contains('/v6/message/showImage')) {
       SmartDialog.showToast(
         await dioError(err),
@@ -136,6 +177,100 @@ class ApiInterceptor extends Interceptor {
       );
     }
     super.onError(err, handler);
+  }
+
+  /// 识别到 err_request_captcha_v2 后：弹出一次滑块验证，携带令牌重放原请求。
+  Future<void> _handleCaptchaV2({
+    required RequestOptions requestOptions,
+    required CaptchaV2Extra extra,
+    required Response<dynamic>? originalResponse,
+    required void Function(Response<dynamic>) resolve,
+    required void Function(DioException) reject,
+  }) async {
+    final String validate;
+    try {
+      validate = await CaptchaV2Manager.solve(captchaId: extra.captchaId);
+    } on CaptchaV2CanceledException catch (e) {
+      SmartDialog.showToast(e.message);
+      _resolveOriginal(e, originalResponse, requestOptions, resolve, reject);
+      return;
+    } catch (e) {
+      log('captcha v2 solve failed: $e');
+      SmartDialog.showToast('验证码加载失败，请重试');
+      _resolveOriginal(e, originalResponse, requestOptions, resolve, reject);
+      return;
+    }
+
+    try {
+      final token = CaptchaV2Manager.buildToken(extra, validate);
+      final retryOptions =
+          _buildRetryOptions(requestOptions, extra.tokenField, token);
+      final retryResponse = await Request.dio.fetch(retryOptions);
+      resolve(retryResponse);
+    } on DioException catch (e) {
+      reject(e);
+    } catch (e) {
+      log('captcha v2 retry failed: $e');
+      SmartDialog.showToast('验证码验证失败，请重试');
+      _resolveOriginal(e, originalResponse, requestOptions, resolve, reject);
+    }
+  }
+
+  void _resolveOriginal(
+    Object error,
+    Response<dynamic>? originalResponse,
+    RequestOptions requestOptions,
+    void Function(Response<dynamic>) resolve,
+    void Function(DioException) reject,
+  ) {
+    if (originalResponse != null) {
+      // 交还原始响应，让上层继续显示「当前访问需要验证码」等原始提示
+      resolve(originalResponse);
+    } else {
+      reject(DioException(
+        requestOptions: requestOptions,
+        type: DioExceptionType.unknown,
+        error: error,
+        message: error.toString(),
+      ));
+    }
+  }
+
+  RequestOptions _buildRetryOptions(
+    RequestOptions options,
+    String field,
+    String token,
+  ) {
+    final retryOptions = options.copyWith(
+      extra: {...options.extra, _captchaV2RetriedKey: true},
+    );
+
+    if (retryOptions.method.toUpperCase() == 'GET') {
+      retryOptions.queryParameters = {
+        ...retryOptions.queryParameters,
+        field: token,
+      };
+      return retryOptions;
+    }
+
+    final data = retryOptions.data;
+    if (data is FormData) {
+      data.fields.add(MapEntry(field, token));
+    } else if (data is Map) {
+      retryOptions.data = Map<dynamic, dynamic>.from(data)..[field] = token;
+    } else if (data is String) {
+      final encoded =
+          '${Uri.encodeQueryComponent(field)}=${Uri.encodeQueryComponent(token)}';
+      retryOptions.data = data.isEmpty ? encoded : '$data&$encoded';
+      final hasContentType = retryOptions.headers.keys
+          .any((key) => key.toLowerCase() == Headers.contentTypeHeader);
+      if (!hasContentType) {
+        retryOptions.contentType = Headers.formUrlEncodedContentType;
+      }
+    } else {
+      retryOptions.data = {field: token};
+    }
+    return retryOptions;
   }
 
   static Future<String> dioError(DioException error) async {

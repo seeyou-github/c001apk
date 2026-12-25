@@ -7,10 +7,16 @@ part 'data_list_model.g.dart';
 @JsonSerializable()
 class DataListModel {
   String? message;
+  String? messageStatus;
+  String? messageExtra;
+  int? code;
   List<Datum>? data;
 
   DataListModel({
     this.message,
+    this.messageStatus,
+    this.messageExtra,
+    this.code,
     this.data,
   });
 

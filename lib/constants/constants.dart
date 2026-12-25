@@ -13,9 +13,15 @@ class Constants {
   static const MODE = 'universal';
   static const APP_LABEL =
       'token://com.coolapk.market/dcf01e569c1e3db93a3d0fcf191a622c';
-  static const VERSION_NAME = '13.4.1';
-  static const API_VERSION = '13';
-  static const VERSION_CODE = '2312121';
+  static const VERSION_NAME = '16.7.5';
+  static const API_VERSION = '16';
+  static const VERSION_CODE = '2612081';
+
+  // v2 风控（网易易盾 NEC 滑块验证码）
+  static const MESSAGE_STATUS_CAPTCHA_V2 = 'err_request_captcha_v2';
+  static const CAPTCHA_V2_DEFAULT_FIELD = '_v2_post_token';
+  static const CAPTCHA_V2_JS_URL = 'https://cstaticdun.126.net/load.min.js';
+  static const CAPTCHA_V2_BASE_URL = 'https://www.coolapk.com/';
 
   static const PREFIX_COOLMARKET = 'coolmarket://';
   static const PREFIX_HTTP = 'http';
@@ -38,8 +44,7 @@ class Constants {
   static const LOADING_FAILED = 'FAILED';
   static const URL_COOLAPK = 'https://www.coolapk.com/';
   static const URL_LOGIN = 'https://account.coolapk.com/auth/login?type=mobile';
-  static const URL_SOURCE_CODE =
-      'https://github.com/RzdPai/c001apk';
+  static const URL_SOURCE_CODE = 'https://github.com/RzdPai/c001apk';
   static const URL_API_SERVICE = 'https://api.coolapk.com';
   static const URL_API2_SERVICE = 'https://api2.coolapk.com';
   static const URL_ACCOUNT_SERVICE = 'https://account.coolapk.com';

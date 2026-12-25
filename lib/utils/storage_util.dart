@@ -145,6 +145,8 @@ class GStorage {
       await regenerateParams();
     }
 
+    await migrateVersionParams();
+
     GlobalData().isLogin = isLogin;
     GlobalData().uid = uid;
     GlobalData().username = username;
@@ -190,6 +192,26 @@ class GStorage {
     setAndroidVersion(DeviceUtil.randomAndroidVersionRelease());
     fullSetUserAgent();
     await fullSetXAppDevice();
+  }
+
+  /// 老用户一次性迁移：只更新版本三元组与 UserAgent，
+  /// 保留设备指纹（xAppDevice）与登录态，避免 token 失效。
+  /// 升级标记保证不会覆盖用户在「参数」页手动修改的值。
+  static Future<void> migrateVersionParams() async {
+    const int currentConfigVersion = 2;
+    final int savedConfigVersion =
+        (settings.get(SettingsBoxKey.configVersion, defaultValue: 0) as num?)
+                ?.toInt() ??
+            0;
+    if (savedConfigVersion >= currentConfigVersion) {
+      return;
+    }
+
+    setVersionName(Constants.VERSION_NAME);
+    setApiVersion(Constants.API_VERSION);
+    setVersionCode(Constants.VERSION_CODE);
+    fullSetUserAgent();
+    await settings.put(SettingsBoxKey.configVersion, currentConfigVersion);
   }
 
   static bool get useMaterial {
@@ -600,6 +622,7 @@ class SettingsBoxKey {
       followedTopics = 'followedTopics',
       homeTabs = 'homeTabs',
       checkCount = 'checkCount',
+      configVersion = 'configVersion',
       installTime = 'installTime',
       versionName = 'versionNamev',
       apiVersion = 'apiVersion',

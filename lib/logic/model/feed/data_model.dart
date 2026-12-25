@@ -7,12 +7,16 @@ part 'data_model.g.dart';
 @JsonSerializable()
 class DataModel {
   String? message;
-  dynamic messageStatus;
+  String? messageStatus;
+  String? messageExtra;
+  int? code;
   Datum? data;
 
   DataModel({
     this.message,
     this.messageStatus,
+    this.messageExtra,
+    this.code,
     this.data,
   });
 
