@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:developer';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 
@@ -13,6 +15,8 @@ import 'request.dart';
 
 class ApiInterceptor extends Interceptor {
   static const String _captchaV2RetriedKey = '__captcha_v2_retried__';
+  static const String _validateStorageKey = 'captchaValidateV1';
+  static const Duration _validateCookieTtl = Duration(hours: 24);
 
   /// validate Cookie 协议下缓存的验证凭证（已 URL 编码）。
   static String? _validateCookie;
@@ -26,17 +30,47 @@ class ApiInterceptor extends Interceptor {
   String? _versionCode;
   String? _apiVersion;
 
-  static String get _currentSessionKey =>
-      '${GlobalData().isLogin}|${GlobalData().uid}|${GlobalData().token}|${GStorage.xAppDevice}';
+  static String get _currentSessionKey {
+    final global = GlobalData();
+    return sha256
+        .convert(utf8.encode(jsonEncode([
+          GStorage.xAppDevice,
+          global.isLogin,
+          global.isLogin ? global.uid : '',
+          global.isLogin ? global.token : '',
+        ])))
+        .toString();
+  }
 
-  /// 当前有效的 validate Cookie；账号/设备变化后自动失效。
-  static String? get currentValidateCookie {
-    if (_validateCookie == null) return null;
-    if (_validateSessionKey != _currentSessionKey) {
-      clearValidateCookie();
+  static String? _readStoredValidateCookie() {
+    final record = GStorage.settings.get(_validateStorageKey);
+    if (record is! Map) return null;
+    final identity = record['identity'];
+    final value = record['value'];
+    final expiresAt = record['expiresAt'];
+    if (identity != _currentSessionKey ||
+        value is! String ||
+        value.isEmpty ||
+        expiresAt is! int ||
+        expiresAt <= DateTime.now().millisecondsSinceEpoch) {
+      GStorage.settings.delete(_validateStorageKey);
       return null;
     }
-    return _validateCookie;
+    return value;
+  }
+
+  /// 当前有效的 validate Cookie；账号/设备变化或过期后自动失效。
+  static String? get currentValidateCookie {
+    final sessionKey = _currentSessionKey;
+    if (_validateCookie != null) {
+      if (_validateSessionKey == sessionKey) return _validateCookie;
+      clearValidateCookie();
+    }
+    final stored = _readStoredValidateCookie();
+    if (stored == null) return null;
+    _validateCookie = stored;
+    _validateSessionKey = sessionKey;
+    return stored;
   }
 
   static void setValidateCookie(String proof) {
@@ -44,9 +78,23 @@ class ApiInterceptor extends Interceptor {
     _validateSessionKey = _currentSessionKey;
   }
 
+  /// 服务端接受重放后持久化凭证，App 重启后可继续复用。
+  static void persistValidateCookie() {
+    final value = _validateCookie;
+    final identity = _validateSessionKey;
+    if (value == null || identity == null) return;
+    GStorage.settings.put(_validateStorageKey, {
+      'identity': identity,
+      'value': value,
+      'expiresAt':
+          DateTime.now().add(_validateCookieTtl).millisecondsSinceEpoch,
+    });
+  }
+
   static void clearValidateCookie() {
     _validateCookie = null;
     _validateSessionKey = null;
+    GStorage.settings.delete(_validateStorageKey);
   }
 
   static bool _isApiHost(Uri uri) =>
@@ -261,9 +309,13 @@ class ApiInterceptor extends Interceptor {
       }
       final retryOptions = _buildRetryOptions(requestOptions, extra, proof);
       final retryResponse = await Request.dio.fetch(retryOptions);
-      if (extra.useCookie &&
-          CaptchaV2Manager.parseCaptchaV2(retryResponse.data) != null) {
-        clearValidateCookie();
+      if (extra.useCookie) {
+        if (CaptchaV2Manager.parseCaptchaV2(retryResponse.data) != null) {
+          clearValidateCookie();
+        } else {
+          // 服务端接受重放后才持久化，App 重启后无需重新滑块
+          persistValidateCookie();
+        }
       }
       resolve(retryResponse);
     } on DioException catch (e) {
