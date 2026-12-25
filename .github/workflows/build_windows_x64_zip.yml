@@ -42,22 +42,19 @@ jobs:
             throw "Windows zip was not created: $zipFile"
           }
 
-      - name: Upload Windows x64 zip to tmpfile.link
+      - name: Upload Windows x64 zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: c001apk_windows_x64
+          path: c001apk_windows_x64.zip
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Write build summary
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $zipFile = 'c001apk_windows_x64.zip'
-          if (-not (Test-Path -LiteralPath $zipFile -PathType Leaf)) {
-            throw "Windows zip not found: $zipFile"
-          }
-          $response = curl.exe -sS -X POST -F "file=@$zipFile" https://tmpfile.link/api/upload
-          Write-Host $response
-          $json = $response | ConvertFrom-Json
-          if (-not $json.downloadLinkEncoded) {
-            throw "tmpfile.link upload failed: $response"
-          }
           "## Windows x64 build" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          "- File: ``$zipFile``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          "- Download: $($json.downloadLinkEncoded)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          "- Retention: tmpfile.link anonymous uploads are deleted after 7 days." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- File: ``c001apk_windows_x64.zip``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- Artifact: ``c001apk_windows_x64`` (retained for 1 day)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- Download: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append

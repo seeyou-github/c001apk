@@ -41,23 +41,21 @@ jobs:
           cp "${source_file}" "${output_file}"
           test -f "${output_file}"
 
-      - name: Upload Android arm64-v8a APK to tmpfile.link
+      - name: Upload Android arm64-v8a APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: c001apk_android_arm64-v8a
+          path: c001apk_android_arm64-v8a.apk
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Write build summary
         shell: bash
         run: |
-          set -euo pipefail
-          file="c001apk_android_arm64-v8a.apk"
-          test -f "${file}"
-          response="$(curl -sS -X POST -F "file=@${file}" https://tmpfile.link/api/upload)"
-          echo "${response}"
-          download="$(printf '%s' "${response}" | jq -r '.downloadLinkEncoded // empty')"
-          if [ -z "${download}" ]; then
-            echo "tmpfile.link upload failed: ${response}" >&2
-            exit 1
-          fi
           {
             echo "## Android arm64-v8a build"
             echo
-            echo "- File: \`${file}\`"
-            echo "- Download: ${download}"
-            echo "- Retention: tmpfile.link anonymous uploads are deleted after 7 days."
+            echo "- File: \`c001apk_android_arm64-v8a.apk\`"
+            echo "- Artifact: \`c001apk_android_arm64-v8a\` (retained for 1 day)"
+            echo "- Download: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           } >> "${GITHUB_STEP_SUMMARY}"
